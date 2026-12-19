@@ -5,3 +5,5 @@ coverage/
 *.log
 .DS_Store
 *.tsbuildinfo
+# локальное состояние trace-mcp
+.trace-mcp/

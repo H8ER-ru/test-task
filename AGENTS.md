@@ -13,13 +13,16 @@
 |---|---|
 | `npm install` | зависимости |
 | `npm run typecheck` | проверка типов, включая тесты |
+| `npm run lint` | ESLint с правилами на типах (typescript-eslint `recommendedTypeChecked`) |
 | `npm test` | unit- и интеграционные тесты (PGlite, Docker не нужен). Запускайте после любых изменений |
 | `npm run build` | сборка в `dist/` |
 | `npm run start:dev` | dev-сервер; нужны postgres и rabbitmq: `docker compose up -d postgres rabbitmq` |
 | `npm run test:e2e` | e2e, нужен поднятый `docker compose up -d --build` |
 | `npm run produce -- --help` | CLI-продюсер (после `build`) |
 
-Клиент (`cd client`): `npm run dev` (порт 5173, проксирует `/api` → `:3000`), `npm run build` (включает `tsc`), `npm test` (Vitest + Testing Library в jsdom, `api` замокан, сервер не нужен).
+Клиент (`cd client`): `npm run dev` (порт 5173, проксирует `/api` → `:3000`), `npm run lint` (ESLint + react-hooks), `npm run build` (включает `tsc`), `npm test` (Vitest + Testing Library в jsdom, `api` замокан, сервер не нужен).
+
+CI (`.github/workflows/ci.yml`) на каждый push в `main` и PR гоняет для сервера `lint`, `typecheck`, `test`, `build`, для клиента `lint`, `test`, `build`. E2E в CI нет: им нужен docker compose. Перед пушем прогоните те же команды локально.
 
 Весь стек: `docker compose up --build` из корня.
 
@@ -27,11 +30,11 @@
 - `server/src/bets/bet-events.ts`: zod-схемы событий, routing keys.
 - `server/src/bets/points.ts`: расчёт очков (`floor(winAmount × rate)`).
 - `server/src/bets/bets.service.ts`: вся логика идемпотентности и rollback (raw SQL, одна транзакция на событие).
-- `server/src/bets/bets.consumer.ts`: подписка RabbitMQ и политика ack/nack/DLQ. Логика в `process()`, тестируется без брокера.
+- `server/src/bets/bets.consumer.ts`: подписка RabbitMQ и политика ack / отложенный повтор / DLQ. Решение принимает `process()` (тестируется без брокера), публикацию в retry-очередь делает `handle()`.
 - `server/src/leaderboard/`: топ-100 (кэш в памяти, `ttl-cache.ts`) и позиция игрока; `leaderboard.gateway.ts` — тот же лидерборд по WebSocket, `score-changes.ts` — сигнал «очки изменились» от `BetsService` после коммита. В тестах, которые читают рейтинг сразу после записи, ставьте `leaderboardCacheTtlMs: 0`.
 - `server/src/database/db.ts`: абстракция `Db`. Сервисы зависят от неё, а не от TypeORM.
 - `server/src/database/migrations/`: схема. Миграции перечислены явно в `data-source-options.ts`.
-- `server/src/messaging/topology.ts`: имена exchange и очередей.
+- `server/src/messaging/topology.ts`: имена exchange и очередей (основная, retry, DLQ) и заголовков повтора.
 - `server/src/producer/`: генератор событий, CLI, dev-эндпоинты.
 - `server/test/pglite-db.ts`: in-process Postgres для тестов.
 

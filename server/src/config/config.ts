@@ -5,7 +5,6 @@ export const DEFAULT_CURRENCY_RATES: Record<string, string> = {
   USD: '1',
   USDT: '1',
   EUR: '1.08',
-  GBP: '1.27',
   RUB: '0.011',
   KZT: '0.0019',
   BTC: '43000',
@@ -13,6 +12,8 @@ export const DEFAULT_CURRENCY_RATES: Record<string, string> = {
 
 export const CURRENCY_CODE_REGEX = /^[A-Z0-9]{2,10}$/;
 const DECIMAL_REGEX = /^\d+(\.\d+)?$/;
+export const RATE_SCALE = 12;
+const RATE_MAX = new Decimal('1e18');
 
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
 
@@ -37,6 +38,13 @@ const ratesSchema = z
         ctx.addIssue({ code: 'custom', message: `rate for ${code} must be > 0` });
         return z.NEVER;
       }
+      if (rate.decimalPlaces() > RATE_SCALE || rate.gte(RATE_MAX)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `rate for ${code} must be < ${RATE_MAX.toFixed()} with at most ${RATE_SCALE} decimal places`,
+        });
+        return z.NEVER;
+      }
       rates.set(code, rate);
     }
     if (!rates.get('USD')?.eq(1)) {
@@ -52,6 +60,11 @@ const envSchema = z
     DATABASE_URL: z.string().default('postgres://tournament:tournament@localhost:5432/tournament'),
     RABBITMQ_URL: z.string().default('amqp://guest:guest@localhost:5672'),
     RABBITMQ_PREFETCH: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(1000).default(20)),
+    RABBITMQ_RETRY_DELAY_MS: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(100).max(3_600_000).default(5000),
+    ),
+    RABBITMQ_MAX_RETRIES: z.preprocess(emptyToUndefined, z.coerce.number().int().min(0).max(1000).default(10)),
     LEADERBOARD_CACHE_TTL_MS: z.preprocess(
       emptyToUndefined,
       z.coerce.number().int().min(0).max(60_000).default(1000),
@@ -80,6 +93,8 @@ export interface AppConfig {
   databaseUrl: string;
   rabbitmqUrl: string;
   rabbitmqPrefetch: number;
+  rabbitmqRetryDelayMs: number;
+  rabbitmqMaxRetries: number;
   currencyRates: ReadonlyMap<string, Decimal>;
   leaderboardCacheTtlMs: number;
   /** Как часто (не чаще) рассылать обновления лидерборда по WebSocket. */
@@ -142,6 +157,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl: e.DATABASE_URL,
     rabbitmqUrl: e.RABBITMQ_URL,
     rabbitmqPrefetch: e.RABBITMQ_PREFETCH,
+    rabbitmqRetryDelayMs: e.RABBITMQ_RETRY_DELAY_MS,
+    rabbitmqMaxRetries: e.RABBITMQ_MAX_RETRIES,
     currencyRates: rates.data,
     leaderboardCacheTtlMs: e.LEADERBOARD_CACHE_TTL_MS,
     leaderboardPushIntervalMs: e.LEADERBOARD_PUSH_INTERVAL_MS,

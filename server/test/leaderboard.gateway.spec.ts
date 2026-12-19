@@ -1,3 +1,4 @@
+import { AmqpConnection } from '@golevelup/nestjs-rabbitmq';
 import { Global, INestApplication, Module } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { io, Socket } from 'socket.io-client';
@@ -37,7 +38,13 @@ describe('Leaderboard WebSocket', () => {
     db = await PgliteDb.create();
 
     @Global()
-    @Module({ providers: [{ provide: Db, useValue: db }], exports: [Db] })
+    @Module({
+      providers: [
+        { provide: Db, useValue: db },
+        { provide: AmqpConnection, useValue: {} },
+      ],
+      exports: [Db, AmqpConnection],
+    })
     class TestDbModule {}
 
     // Кэш топа включён (1 с): проверяем, что push не отдаёт устаревший топ.

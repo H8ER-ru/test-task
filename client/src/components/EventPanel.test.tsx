@@ -1,15 +1,9 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { TournamentInfo } from '../api';
+import { tournamentInfo } from '../test/fixtures';
 import { EventPanel } from './EventPanel';
 
-const info = (devProducerEnabled: boolean): TournamentInfo => ({
-  currencies: [{ code: 'USD', rateToUsd: '1' }],
-  startsAt: null,
-  endsAt: null,
-  leaderboardSize: 100,
-  devProducerEnabled,
-});
+const info = (devProducerEnabled: boolean) => tournamentInfo({ devProducerEnabled });
 
 describe('EventPanel', () => {
   it('shows a CLI hint instead of the forms when the dev producer is disabled', () => {

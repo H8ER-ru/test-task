@@ -23,7 +23,8 @@ services:
       - "${RABBITMQ_PORT:-5672}:5672"
       - "${RABBITMQ_UI_PORT:-15672}:15672"
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # Healthcheck выполняется от root
+      test: ["CMD-SHELL", "test -f /var/lib/rabbitmq/.erlang.cookie && rabbitmq-diagnostics -q ping"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -35,6 +36,8 @@ services:
       DATABASE_URL: postgres://tournament:tournament@postgres:5432/tournament
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
       RABBITMQ_PREFETCH: ${RABBITMQ_PREFETCH:-20}
+      RABBITMQ_RETRY_DELAY_MS: ${RABBITMQ_RETRY_DELAY_MS:-5000}
+      RABBITMQ_MAX_RETRIES: ${RABBITMQ_MAX_RETRIES:-10}
       LEADERBOARD_CACHE_TTL_MS: ${LEADERBOARD_CACHE_TTL_MS:-1000}
       LEADERBOARD_PUSH_INTERVAL_MS: ${LEADERBOARD_PUSH_INTERVAL_MS:-500}
       CURRENCY_RATES: ${CURRENCY_RATES:-}

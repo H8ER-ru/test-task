@@ -1,11 +1,14 @@
 import { Nack } from '@golevelup/nestjs-rabbitmq';
 import Decimal from 'decimal.js';
 import { BET_ROLLBACK, BET_SETTLED } from '../src/bets/bet-events';
-import { BetsConsumer } from '../src/bets/bets.consumer';
+import type { AmqpConnection } from '@golevelup/nestjs-rabbitmq';
+import type { ConsumeMessage } from 'amqplib';
+import { BetsConsumer, RetryLater } from '../src/bets/bets.consumer';
 import { BetsService } from '../src/bets/bets.service';
 import { AppConfig, loadConfig } from '../src/config/config';
 import { LeaderboardService } from '../src/leaderboard/leaderboard.service';
 import { ScoreChanges } from '../src/leaderboard/score-changes';
+import { BETS_RETRY_QUEUE, ORIGINAL_ROUTING_KEY_HEADER, RETRY_ATTEMPT_HEADER } from '../src/messaging/topology';
 import { betRollback, betSettled, generateEvents } from '../src/producer/event-generator';
 import { PgliteDb } from './pglite-db';
 
@@ -23,7 +26,7 @@ describe('tournament (BetsConsumer + BetsService + LeaderboardService on Postgre
 
   function setup(overrides: Partial<AppConfig> = {}) {
     config = { ...loadConfig({}), leaderboardCacheTtlMs: 0, ...overrides };
-    consumer = new BetsConsumer(new BetsService(db, config, new ScoreChanges()));
+    consumer = new BetsConsumer(new BetsService(db, config, new ScoreChanges()), config, {} as AmqpConnection);
     leaderboard = new LeaderboardService(db, config);
   }
 
@@ -161,14 +164,79 @@ describe('tournament (BetsConsumer + BetsService + LeaderboardService on Postgre
       expect(await db.query('SELECT * FROM bets')).toEqual([]);
     });
 
-    it('transient errors are requeued once, then sent to DLQ', async () => {
-      const failing = new BetsConsumer({
-        settle: () => Promise.reject(new Error('connection terminated')),
-      } as unknown as BetsService);
+    describe('transient errors', () => {
+      const published: Array<{ exchange: string; routingKey: string; content: unknown; options: any }> = [];
+      let publishFails = false;
+      const amqp = {
+        publish: async (exchange: string, routingKey: string, content: unknown, options: unknown) => {
+          if (publishFails) throw new Error('channel closed');
+          published.push({ exchange, routingKey, content, options });
+          return true;
+        },
+      } as unknown as AmqpConnection;
+      const failingService = { settle: () => Promise.reject(new Error('connection terminated')) } as unknown as BetsService;
+      const failing = () => new BetsConsumer(failingService, { ...config, rabbitmqMaxRetries: 3, rabbitmqRetryDelayMs: 2000 }, amqp);
       const payload = betSettled({}).payload;
+      const message = (headers?: Record<string, unknown>) =>
+        ({
+          content: Buffer.from(JSON.stringify(payload)),
+          fields: { routingKey: headers ? BETS_RETRY_QUEUE : BET_SETTLED, redelivered: false },
+          properties: { contentType: 'application/json', headers },
+        }) as unknown as ConsumeMessage;
 
-      expect(await failing.process(BET_SETTLED, payload, false)).toMatchObject({ requeue: true });
-      expect(await failing.process(BET_SETTLED, payload, true)).toMatchObject({ requeue: false });
+      beforeEach(() => {
+        published.length = 0;
+        publishFails = false;
+      });
+
+      it('are retried with a delay up to rabbitmqMaxRetries, then sent to DLQ', async () => {
+        expect(await failing().process(BET_SETTLED, payload, 0)).toEqual(new RetryLater(1));
+        expect(await failing().process(BET_SETTLED, payload, 2)).toEqual(new RetryLater(3));
+        expect(await failing().process(BET_SETTLED, payload, 3)).toMatchObject({ requeue: false });
+      });
+
+      it('handle() publishes a delayed copy to the retry queue and acks the original', async () => {
+        const msg = message();
+        expect(await failing().handle(payload, msg)).toBeUndefined();
+        expect(published).toEqual([
+          {
+            exchange: '',
+            routingKey: BETS_RETRY_QUEUE,
+            content: msg.content,
+            options: expect.objectContaining({
+              persistent: true,
+              expiration: '2000',
+              headers: { [RETRY_ATTEMPT_HEADER]: 1, [ORIGINAL_ROUTING_KEY_HEADER]: BET_SETTLED },
+            }),
+          },
+        ]);
+      });
+
+      it('handle() takes routing key and attempt from headers of a retried message', async () => {
+        const retried = message({
+          [RETRY_ATTEMPT_HEADER]: 1,
+          [ORIGINAL_ROUTING_KEY_HEADER]: BET_SETTLED,
+          'x-death': [{ count: 1 }],
+        });
+        await failing().handle(payload, retried);
+        expect(published[0].options.headers).toEqual({ [RETRY_ATTEMPT_HEADER]: 2, [ORIGINAL_ROUTING_KEY_HEADER]: BET_SETTLED });
+
+        const last = message({ [RETRY_ATTEMPT_HEADER]: 3, [ORIGINAL_ROUTING_KEY_HEADER]: BET_SETTLED });
+        expect(await failing().handle(payload, last)).toMatchObject({ requeue: false });
+        expect(published).toHaveLength(1);
+      });
+
+      it('handle() requeues the message if the retry copy cannot be published', async () => {
+        publishFails = true;
+        expect(await failing().handle(payload, message())).toMatchObject({ requeue: true });
+      });
+    });
+
+    it('points overflow goes straight to DLQ', async () => {
+      const result = await settle({ betId: 'huge', playerId: 'alice', winAmount: '100000000000000000' });
+      expect(result).toBeInstanceOf(Nack);
+      expect((result as Nack).requeue).toBe(false);
+      expect(await db.query('SELECT * FROM bets')).toEqual([]);
     });
   });
 

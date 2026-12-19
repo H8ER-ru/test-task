@@ -1,7 +1,15 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useState } from 'react';
 import { api, newBetId, TournamentInfo } from '../../api';
 import type { OnLog } from '../../types';
-import { buildRollbackPayload, buildSettledPayload, previewPoints, SettleFormValues, short } from './eventPayloads';
+import {
+  buildRollbackPayload,
+  buildSettledPayload,
+  normalizeSettleForm,
+  previewPoints,
+  SettleFormValues,
+  short,
+  validateSettleForm,
+} from './eventPayloads';
 import { SentBet, useSentBets } from './sentBets';
 import { SentBetsList } from './SentBetsList';
 
@@ -12,7 +20,7 @@ interface Props {
 }
 
 export function SettleForm({ info, playerId, onLog }: Props) {
-  const [form, setForm] = useState<SettleFormValues>({
+  const [draft, setForm] = useState<SettleFormValues>({
     betId: newBetId(),
     playerId,
     currency: 'USD',
@@ -22,23 +30,47 @@ export function SettleForm({ info, playerId, onLog }: Props) {
   const { sent, add, markRolledBack } = useSentBets();
   const [busy, setBusy] = useState(false);
 
+  // Пока playerId в форме не правили руками, он следует за X-Player-Id из шапки.
+  // Вычисляем, а не синхронизируем через useEffect: без лишнего рендера и рассинхрона.
   const [playerTouched, setPlayerTouched] = useState(false);
-  useEffect(() => {
-    if (!playerTouched) setForm((f) => ({ ...f, playerId }));
-  }, [playerId, playerTouched]);
+  const form: SettleFormValues = playerTouched ? draft : { ...draft, playerId };
 
   const rate = info?.currencies.find((c) => c.code === form.currency)?.rateToUsd;
   const preview = previewPoints(form.winAmount, rate);
+  const errors = validateSettleForm(form);
+  const valid = Object.keys(errors).length === 0;
+  // Ошибку поля показываем после первого ввода в него или после попытки отправить форму.
+  const [touched, setTouched] = useState<Partial<Record<keyof SettleFormValues, boolean>>>({});
+  const errorOf = (k: keyof SettleFormValues) => (touched[k] ? errors[k] : undefined);
+  const fieldProps = (k: keyof SettleFormValues) => ({
+    'aria-invalid': errorOf(k) ? true : undefined,
+    'aria-describedby': errorOf(k) ? `settle-${k}-error` : undefined,
+  });
+  const fieldError = (k: keyof SettleFormValues) =>
+    errorOf(k) && (
+      <span id={`settle-${k}-error`} className="field-error">
+        {errorOf(k)}
+      </span>
+    );
 
-  const set = (k: keyof SettleFormValues) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const set = (k: keyof SettleFormValues) => (e: { target: { value: string } }) => {
+    setTouched((t) => ({ ...t, [k]: true }));
+    setForm((f) => ({ ...f, [k]: e.target.value }));
+  };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (!valid) {
+      setTouched({ betId: true, playerId: true, stake: true, winAmount: true });
+      return;
+    }
+    const bet = normalizeSettleForm(form);
     setBusy(true);
     try {
-      await api.publish('bet.settled', buildSettledPayload(form));
-      onLog(`bet.settled ${short(form.betId)} · ${form.playerId} · win ${form.winAmount} ${form.currency}`);
-      add(form);
+      await api.publish('bet.settled', buildSettledPayload(bet));
+      // 202 значит «брокер принял», а не «очки начислены»: результат виден в лидерборде (или в DLQ).
+      onLog(`bet.settled ${short(bet.betId)} · ${bet.playerId} · win ${bet.winAmount} ${bet.currency} → в очереди`);
+      add(bet);
       setForm((f) => ({ ...f, betId: newBetId() }));
     } catch (err) {
       onLog(`bet.settled: ${(err as Error).message}`, 'error');
@@ -69,15 +101,16 @@ export function SettleForm({ info, playerId, onLog }: Props) {
   return (
     <div className="card">
       <h2>Ставка · bet.settled</h2>
-      <form className="form" onSubmit={submit}>
+      <form className="form" onSubmit={submit} noValidate>
         <label className="wide">
           <span>betId</span>
           <div className="row">
-            <input className="mono" value={form.betId} onChange={set('betId')} required />
+            <input className="mono" value={form.betId} onChange={set('betId')} required {...fieldProps('betId')} />
             <button type="button" className="ghost" title="Новый ID" onClick={() => setForm((f) => ({ ...f, betId: newBetId() }))}>
               ↻
             </button>
           </div>
+          {fieldError('betId')}
         </label>
         <label>
           <span>playerId</span>
@@ -88,7 +121,9 @@ export function SettleForm({ info, playerId, onLog }: Props) {
               set('playerId')(e);
             }}
             required
+            {...fieldProps('playerId')}
           />
+          {fieldError('playerId')}
         </label>
         <label>
           <span>Валюта</span>
@@ -102,15 +137,23 @@ export function SettleForm({ info, playerId, onLog }: Props) {
         </label>
         <label>
           <span>stake</span>
-          <input inputMode="decimal" value={form.stake} onChange={set('stake')} required />
+          <input inputMode="decimal" value={form.stake} onChange={set('stake')} required {...fieldProps('stake')} />
+          {fieldError('stake')}
         </label>
         <label>
           <span>winAmount</span>
-          <input inputMode="decimal" value={form.winAmount} onChange={set('winAmount')} required />
+          <input
+            inputMode="decimal"
+            value={form.winAmount}
+            onChange={set('winAmount')}
+            required
+            {...fieldProps('winAmount')}
+          />
+          {fieldError('winAmount')}
         </label>
         <div className="wide row between">
           <span className="muted small">{preview !== null ? `≈ ${preview} очк.` : ''}</span>
-          <button type="submit" disabled={busy}>
+          <button type="submit" disabled={busy || !valid}>
             Отправить
           </button>
         </div>

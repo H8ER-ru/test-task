@@ -56,13 +56,17 @@ curl -s localhost:3000/api/leaderboard -H 'X-Player-Id: alice' | jq
 | `DATABASE_URL` | `postgres://tournament:tournament@localhost:5432/tournament` | |
 | `RABBITMQ_URL` | `amqp://guest:guest@localhost:5672` | |
 | `RABBITMQ_PREFETCH` | `20` | сколько сообщений обрабатывается параллельно |
+| `RABBITMQ_RETRY_DELAY_MS` | `5000` | через сколько повторить сообщение после временной ошибки (например, БД недоступна) |
+| `RABBITMQ_MAX_RETRIES` | `10` | сколько повторов до DLQ |
 | `LEADERBOARD_CACHE_TTL_MS` | `1000` | сколько кэшировать топ-100 в памяти процесса; `0` выключает кэш |
 | `LEADERBOARD_PUSH_INTERVAL_MS` | `500` | как часто (не чаще) рассылать обновления по WebSocket |
-| `CURRENCY_RATES` | USD, USDT, EUR, GBP, RUB, KZT, BTC | JSON-объект вида `{"USD":1,"EUR":1.08}`: сколько USD стоит 1 единица валюты. `USD=1` обязателен. Также принимается JSON-строка с объектом внутри (`"{\"USD\":1}"`) и объект в лишних внешних кавычках. В `.env` пишите `CURRENCY_RATES='{"USD":1,"EUR":1.08}'` |
+| `CURRENCY_RATES` | USD 1, USDT 1, EUR 1.08, RUB 0.011, KZT 0.0019, BTC 43000 | JSON-объект вида `{"USD":1,"EUR":1.08}`: сколько USD стоит 1 единица валюты, до 12 знаков после точки. `USD=1` обязателен. Также принимается JSON-строка с объектом внутри (`"{\"USD\":1}"`) и объект в лишних внешних кавычках. В `.env` пишите `CURRENCY_RATES='{"USD":1,"EUR":1.08}'` |
 | `TOURNAMENT_STARTS_AT` / `TOURNAMENT_ENDS_AT` | не заданы | ISO-8601. Ставки с `settledAt` вне окна дают 0 очков |
 | `DEV_PRODUCER_ENABLED` | `false` (в compose `true`) | включает `/api/dev/*` |
 
 Конфиг валидируется при старте: если он неверный, процесс сразу падает с понятной ошибкой.
+
+`GET /api/health` проверяет Postgres и соединение с RabbitMQ: `200 {"status":"ok","checks":{...}}` или `503` с разбивкой по зависимостям. Его использует healthcheck в docker-compose.
 
 ## Тесты
 

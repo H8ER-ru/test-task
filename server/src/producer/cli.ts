@@ -61,7 +61,7 @@ async function main() {
   const config = loadConfig();
   let events: OutgoingEvent[];
   if (values.settled) {
-    events = [{ routingKey: BET_SETTLED, payload: JSON.parse(values.settled) }];
+    events = [{ routingKey: BET_SETTLED, payload: JSON.parse(values.settled) as Record<string, unknown> }];
   } else if (values.rollback) {
     events = [betRollback(values.rollback)];
   } else {

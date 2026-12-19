@@ -11,12 +11,20 @@ import { Db } from '../src/database/db';
 import { LeaderboardModule } from '../src/leaderboard/leaderboard.module';
 import { DevProducerController } from '../src/producer/dev-producer.controller';
 import { betSettled } from '../src/producer/event-generator';
+import { TournamentController } from '../src/tournament/tournament.controller';
 import { PgliteDb } from './pglite-db';
 
 describe('HTTP API', () => {
   let app: INestApplication;
   let db: PgliteDb;
   const published: Array<{ exchange: string; routingKey: string; payload: unknown }> = [];
+  const amqp = {
+    connected: true,
+    publish: async (exchange: string, routingKey: string, payload: unknown) => {
+      published.push({ exchange, routingKey, payload });
+      return true;
+    },
+  };
 
   beforeAll(async () => {
     db = await PgliteDb.create();
@@ -25,15 +33,7 @@ describe('HTTP API', () => {
     @Module({
       providers: [
         { provide: Db, useValue: db },
-        {
-          provide: AmqpConnection,
-          useValue: {
-            publish: async (exchange: string, routingKey: string, payload: unknown) => {
-              published.push({ exchange, routingKey, payload });
-              return true;
-            },
-          },
-        },
+        { provide: AmqpConnection, useValue: amqp },
       ],
       exports: [Db, AmqpConnection],
     })
@@ -41,7 +41,7 @@ describe('HTTP API', () => {
 
     const moduleRef = await Test.createTestingModule({
       imports: [ConfigModule.forRoot(loadConfig({})), TestInfraModule, BetsModule, LeaderboardModule],
-      controllers: [DevProducerController],
+      controllers: [TournamentController, DevProducerController],
     }).compile();
 
     app = moduleRef.createNestApplication();
@@ -91,5 +91,18 @@ describe('HTTP API', () => {
 
     await request(app.getHttpServer()).post('/api/dev/events').send({ routingKey: 'bet.other' }).expect(400);
     await request(app.getHttpServer()).post('/api/dev/simulate').send({ count: 0 }).expect(400);
+  });
+
+  it('GET /api/health checks both Postgres and RabbitMQ', async () => {
+    const ok = await request(app.getHttpServer()).get('/api/health').expect(200);
+    expect(ok.body).toEqual({ status: 'ok', checks: { postgres: 'ok', rabbitmq: 'ok' } });
+
+    amqp.connected = false;
+    try {
+      const down = await request(app.getHttpServer()).get('/api/health').expect(503);
+      expect(down.body).toEqual({ status: 'error', checks: { postgres: 'ok', rabbitmq: 'down' } });
+    } finally {
+      amqp.connected = true;
+    }
   });
 });

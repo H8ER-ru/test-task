@@ -207,6 +207,14 @@ textarea {
   min-width: 0;
 }
 
+input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.field-error {
+  color: var(--danger);
+}
+
 input:focus,
 select:focus,
 textarea:focus {

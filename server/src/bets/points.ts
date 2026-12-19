@@ -1,10 +1,16 @@
 import Decimal from 'decimal.js';
 
-export class UnknownCurrencyError extends Error {
+export class UnprocessableEventError extends Error {}
+
+export class UnknownCurrencyError extends UnprocessableEventError {
   constructor(readonly currency: string) {
     super(`Unknown currency "${currency}": no rate in config`);
   }
 }
+
+export class PointsOverflowError extends UnprocessableEventError {}
+
+const ExactDecimal = Decimal.clone({ precision: 64 });
 
 export interface PointsCalculation {
   rateToUsd: Decimal;
@@ -24,10 +30,10 @@ export function calculatePoints(
 ): PointsCalculation {
   const rateToUsd = rates.get(currency);
   if (!rateToUsd) throw new UnknownCurrencyError(currency);
-  const winAmountUsd = winAmount.mul(rateToUsd);
+  const winAmountUsd = new ExactDecimal(winAmount).mul(rateToUsd);
   const points = winAmountUsd.floor();
   if (points.gt(Number.MAX_SAFE_INTEGER)) {
-    throw new RangeError(`Points overflow for win ${winAmount.toString()} ${currency}`);
+    throw new PointsOverflowError(`Points overflow for win ${winAmount.toString()} ${currency}`);
   }
   return { rateToUsd, winAmountUsd, points: points.toNumber() };
 }
